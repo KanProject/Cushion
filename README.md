@@ -95,10 +95,10 @@ Therefore:
 ## Non-standard preprocessing extensions
 
 I've been using custom code generation on
-[my game engine project (work in progress)](https://github.com/KonstantinTomashevich/Kan) and I've gathered some
-patterns that might be useful on preprocessor level for code generation. Therefore, I've decided to extend preprocessing
-with some features. They're completely optional and their usage without passing enabling command line options to Cushion
-command would result in errors.
+[my game engine project (work in progress)](https://github.com/KanProject/Kan) and I've gathered some patterns that
+might be useful on preprocessor level for code generation. Therefore, I've decided to extend preprocessing with some
+features. They're completely optional and their usage without passing enabling command line options to Cushion command
+would result in errors.
 
 ### Defer blocks
 
@@ -390,9 +390,9 @@ This feature provides new utility predefined macros:
 
 ## Limitations
 
-Right now Cushion is more of a hobby project and is not a heavy-production-ready tech.
-Also, it is designed as a tool for [my game engine project Kan](https://github.com/KonstantinTomashevich/Kan),
-therefore there might be cases that I didn't catch while working on it.
+Right now Cushion is more of a hobby project and is not a heavy-production-ready tech. Also, it is designed as a tool
+for [my game engine project Kan](https://github.com/KanProject/Kan), therefore there might be cases that I didn't catch
+while working on it.
 
 The main limitations of current implementation are:
 
