@@ -4193,14 +4193,6 @@ static struct cushion_token_list_item_t *lex_extension_injector_content (struct 
                     "which is not supported as it might result in circular dependency in code generation.");
                 return NULL;
 
-            case CUSHION_IDENTIFIER_KIND_MACRO_PRAGMA:
-                // It is possible to support _Pragma here, but it is just a little bit of extra work that is not really
-                // important and useful in practice, therefore we forbid it for now.
-                cushion_instance_lexer_error (state, &current_token_meta,
-                                              "Encountered _Pragma in CUSHION_STATEMENT_ACCUMULATOR_PUSH / "
-                                              "CUSHION_DEFER code block, which is not supported right now.");
-                return NULL;
-
             default:
             {
                 struct lex_replace_macro_result_t replace_result = lex_replace_identifier_if_macro (
@@ -4269,6 +4261,33 @@ enum output_extension_injector_content_flags_t
     OUTPUT_EXTENSION_INJECTOR_FLAGS_NONE = 0u,
     OUTPUT_EXTENSION_INJECTOR_FLAGS_JUMP_FORBIDDEN = 1u << 0u,
 };
+
+static struct cushion_token_list_item_t *extension_injector_content_skip_glue (
+    struct cushion_token_list_item_t *content)
+{
+    while (content)
+    {
+        switch (content->token.type)
+        {
+        case CUSHION_TOKEN_TYPE_NEW_LINE:
+        case CUSHION_TOKEN_TYPE_GLUE:
+        case CUSHION_TOKEN_TYPE_COMMENT:
+            break;
+
+        default:
+            return content;
+        }
+
+        content = content->next;
+    }
+
+    return content;
+}
+
+static inline void lex_code_macro_pragma_output_with_content (struct cushion_instance_t *instance,
+                                                              const char *content_begin,
+                                                              const char *content_end,
+                                                              struct cushion_error_context_t error_context);
 
 static void output_extension_injector_content (struct cushion_instance_t *instance,
                                                struct cushion_token_list_item_t *content,
@@ -4374,9 +4393,57 @@ static void output_extension_injector_content (struct cushion_instance_t *instan
                 break;
 
             case CUSHION_IDENTIFIER_KIND_MACRO_PRAGMA:
-                // Not supported and error should've been printed during block lexing.
-                assert (0u);
+            {
+                // Currently, we cannot check whether we're already at new line, so we're adding new line just in case.
+                // New line addition (even if it was necessary) breaks line numbering for errors,
+                // therefore we need to add line directive before it too.
+                cushion_instance_output_null_terminated (instance, "\n");
+                cushion_instance_output_line_marker (instance, content->file, content->line);
+
+                struct cushion_error_context_t error_context = {
+                    .file = content->file,
+                    .line = content->line,
+                    .column = UINT_MAX,
+                };
+
+                content = extension_injector_content_skip_glue (content->next);
+                if (!content || content->token.type != CUSHION_TOKEN_TYPE_PUNCTUATOR ||
+                    content->token.punctuator_kind != CUSHION_PUNCTUATOR_KIND_LEFT_PARENTHESIS)
+                {
+                    cushion_instance_execution_error (instance, error_context, "Expected \"(\" after _Pragma.");
+                    break;
+                }
+
+                error_context.file = content->file;
+                error_context.line = content->line;
+                content = extension_injector_content_skip_glue (content->next);
+
+                if (!content || content->token.type != CUSHION_TOKEN_TYPE_STRING_LITERAL)
+                {
+                    cushion_instance_execution_error (instance, error_context,
+                                                      "Expected string literal as argument of _Pragma.");
+                    break;
+                }
+
+                error_context.file = content->file;
+                error_context.line = content->line;
+
+                lex_code_macro_pragma_output_with_content (instance, content->token.symbolic_literal.begin,
+                                                           content->token.symbolic_literal.end, error_context);
+                content = extension_injector_content_skip_glue (content->next);
+
+                if (!content || content->token.type != CUSHION_TOKEN_TYPE_PUNCTUATOR ||
+                    content->token.punctuator_kind != CUSHION_PUNCTUATOR_KIND_RIGHT_PARENTHESIS)
+                {
+                    cushion_instance_execution_error (instance, error_context,
+                                                      "Expected \")\" after _Pragma argument.");
+                    break;
+                }
+
+                last_output_file = content->file;
+                last_output_line = content->line + 1u;
                 break;
+            }
 
             case CUSHION_IDENTIFIER_KIND_RETURN:
             case CUSHION_IDENTIFIER_KIND_BREAK:
@@ -4418,6 +4485,12 @@ static void output_extension_injector_content (struct cushion_instance_t *instan
         case CUSHION_TOKEN_TYPE_OTHER:
         output_token:
             cushion_instance_output_sequence (instance, content->token.begin, content->token.end);
+            break;
+        }
+
+        // Content is iterated internally for things like _Pragma, therefore we need to check it for NULL.
+        if (!content)
+        {
             break;
         }
 
@@ -6397,6 +6470,60 @@ static struct cushion_token_t lex_create_file_macro_token (struct cushion_lexer_
     };
 }
 
+static inline void lex_code_macro_pragma_output_with_content (struct cushion_instance_t *instance,
+                                                              const char *content_begin,
+                                                              const char *content_end,
+                                                              struct cushion_error_context_t error_context)
+{
+    cushion_instance_output_null_terminated (instance, "#pragma ");
+    const char *output_begin_cursor = content_begin;
+    const char *cursor = content_begin;
+
+    while (cursor < content_end)
+    {
+        if (*cursor == '\\')
+        {
+            if (cursor + 1u >= content_end)
+            {
+                cushion_instance_execution_error (instance, error_context,
+                                                  "Encountered \"\\\" as the last symbol of _Pragma argument literal.");
+                return;
+            }
+
+            if (output_begin_cursor < cursor)
+            {
+                cushion_instance_output_sequence (instance, output_begin_cursor, cursor);
+            }
+
+            ++cursor;
+            switch (*cursor)
+            {
+            case '"':
+            case '\\':
+                // Allowed to be escaped.
+                output_begin_cursor = cursor;
+                break;
+
+            default:
+                cushion_instance_execution_error (
+                    instance, error_context,
+                    "Encountered unsupported escape \"\\%c\" in _Pragma argument literal, only "
+                    "\"\\\\\" and \"\\\"\" are supported in that context.");
+                return;
+            }
+        }
+
+        ++cursor;
+    }
+
+    if (output_begin_cursor < cursor)
+    {
+        cushion_instance_output_sequence (instance, output_begin_cursor, cursor);
+    }
+
+    cushion_instance_output_null_terminated (instance, "\n");
+}
+
 static void lex_code_macro_pragma (struct cushion_lexer_file_state_t *state,
                                    const struct lexer_pop_token_meta_t *pragma_token_meta)
 {
@@ -6442,54 +6569,10 @@ static void lex_code_macro_pragma (struct cushion_lexer_file_state_t *state,
     }
 
     lex_update_line_mark (state, state->tokenization.file_name, start_line);
-    cushion_instance_output_null_terminated (state->instance, "#pragma ");
+    lex_code_macro_pragma_output_with_content (state->instance, current_token.symbolic_literal.begin,
+                                               current_token.symbolic_literal.end,
+                                               lex_error_context (state, &current_token_meta));
 
-    const char *output_begin_cursor = current_token.symbolic_literal.begin;
-    const char *cursor = current_token.symbolic_literal.begin;
-
-    while (cursor < current_token.symbolic_literal.end)
-    {
-        if (*cursor == '\\')
-        {
-            if (cursor + 1u >= current_token.symbolic_literal.end)
-            {
-                cushion_instance_lexer_error (state, &current_token_meta,
-                                              "Encountered \"\\\" as the last symbol of _Pragma argument literal.");
-                return;
-            }
-
-            if (output_begin_cursor < cursor)
-            {
-                cushion_instance_output_sequence (state->instance, output_begin_cursor, cursor);
-            }
-
-            ++cursor;
-            switch (*cursor)
-            {
-            case '"':
-            case '\\':
-                // Allowed to be escaped.
-                output_begin_cursor = cursor;
-                break;
-
-            default:
-                cushion_instance_lexer_error (
-                    state, &current_token_meta,
-                    "Encountered unsupported escape \"\\%c\" in _Pragma argument literal, only "
-                    "\"\\\\\" and \"\\\"\" are supported in that context.");
-                return;
-            }
-        }
-
-        ++cursor;
-    }
-
-    if (output_begin_cursor < cursor)
-    {
-        cushion_instance_output_sequence (state->instance, output_begin_cursor, cursor);
-    }
-
-    cushion_instance_output_null_terminated (state->instance, "\n");
     lex_on_line_mark_manually_updated (state, state->tokenization.file_name, start_line + 1u);
     current_token_meta = lex_skip_glue_comments_new_line (state, &current_token);
     LEX_WHEN_ERROR (return)
