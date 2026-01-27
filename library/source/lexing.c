@@ -4488,7 +4488,7 @@ static void output_extension_injector_content (struct cushion_instance_t *instan
             break;
         }
 
-        // Content is iterated internally for things like _Pragma and therefore we need to check whether for NULL.
+        // Content is iterated internally for things like _Pragma, therefore we need to check it for NULL.
         if (!content)
         {
             break;
